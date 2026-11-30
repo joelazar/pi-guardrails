@@ -46,7 +46,7 @@ Checks tool calls that target paths outside the current working directory. It ca
 
 ### permission-gate
 
-Detects dangerous bash commands before they run — recursive deletes, privileged commands, disk formatting, broad permission changes, and any custom patterns you configure. You can allow once, allow for the session, deny, or decline and stop, which also aborts the current turn. Auto-deny patterns can set `terminate: true` to end the agent's turn after blocking, so it does not retry the blocked command.
+Detects dangerous bash commands before they run — recursive deletes, privileged commands, disk formatting, broad permission changes, and any custom patterns you configure. You can allow once, allow for the session, deny, or decline and stop, which also aborts the current turn. Allowed patterns only skip the prompt; auto-deny patterns are checked first and always win. Auto-deny patterns can set `terminate: true` to end the agent's turn after blocking, so it does not retry the blocked command.
 
 Command, policy, and path checks also look inside command and process substitutions, so a risky call wrapped in `$(...)` is still caught.
 
