@@ -1,3 +1,4 @@
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { vol } from "memfs";
 import { describe, expect, it } from "vitest";
@@ -353,5 +354,61 @@ describe("extractTargets", () => {
         ),
       ).resolves.toEqual([{ path: "out.txt", unresolved: false }]);
     });
+  });
+
+  describe("cd before relative targets", () => {
+    const cwd = "/tmp/proj";
+    const policies = compilePolicies([
+      {
+        id: "secrets",
+        patterns: [
+          { pattern: "~/.aws/credentials" },
+          { pattern: "/secrets/token" },
+          { pattern: "**/.env*" },
+        ],
+        protection: "noAccess",
+        onlyIfExists: false,
+      },
+    ]);
+    const extract = (command: string) =>
+      extractTargets({ toolName: "bash", input: { command } }, cwd, policies);
+
+    it.each([
+      "cd ~/.aws && cat credentials",
+      "(cd ~/.aws; cat credentials)",
+      "cd ~/.aws\ncat credentials",
+      "cd ~/.aws || exit; cat credentials",
+      "cd ~ && cat .aws/credentials",
+      'cd ~/.aws && echo "$(cat credentials)"',
+    ])("resolves against the cd target in %j", async (command) => {
+      await expect(extract(command)).resolves.toEqual([
+        { path: join(homedir(), ".aws/credentials"), unresolved: false },
+      ]);
+    });
+
+    it("resolves against an absolute cd target", async () => {
+      await expect(extract("cd /secrets && cat ./token")).resolves.toEqual([
+        { path: "/secrets/token", unresolved: false },
+      ]);
+    });
+
+    it("does not leak a subshell cd into later statements", async () => {
+      await expect(
+        extract("(cd /secrets && ls) && cat token"),
+      ).resolves.toEqual([]);
+    });
+
+    it.each([
+      'cd "$DIR" && cat .env',
+      "cd - && cat .env",
+      "cd /secrets && cd $(mktemp -d) && cat .env",
+    ])(
+      "treats targets after an untrackable cd as unresolved: %j",
+      async (command) => {
+        await expect(extract(command)).resolves.toEqual([
+          { path: ".env", unresolved: true },
+        ]);
+      },
+    );
   });
 });

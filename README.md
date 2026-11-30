@@ -30,7 +30,7 @@ After installing, run the onboarding command to choose a starting setup: `/guard
 
 ### guardrails
 
-Protects files like `.env`, private keys, local credentials, database dumps, or any project-specific path you do not want Pi to read or modify without clear intent. Rules respect the current working directory by default and are configurable in the settings UI.
+Protects files like `.env`, private keys, local credentials, database dumps, or any project-specific path you do not want Pi to read or modify without clear intent. Rules respect the current working directory by default and are configurable in the settings UI. In bash commands, relative paths resolve against earlier `cd` targets.
 
 [![Guardrails policies and settings walkthrough](https://assets.aliou.me/github/aliou/pi-guardrails/v0.22.0/policies.gif)](https://assets.aliou.me/github/aliou/pi-guardrails/v0.22.0/policies.mp4)
 

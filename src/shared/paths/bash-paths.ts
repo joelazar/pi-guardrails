@@ -1,6 +1,6 @@
 import { existsSync } from "node:fs";
 import { parse as parsePath, resolve } from "node:path";
-import { parse, type Statement, type Word } from "@aliou/sh";
+import { parse } from "@aliou/sh";
 import {
   expandHomePath,
   isWithinBoundary,
@@ -12,15 +12,14 @@ import {
   isImplausibleLocalPath,
 } from "../../core/paths/plausibility";
 import {
-  type CommandCallback,
   isFdDuplicationRedirect,
   isHeredocRedirect,
-  walkCommands,
   wordHasExpansion,
   wordToString,
 } from "../../core/shell/ast";
 import { classifyCommandArgs } from "../../core/shell/command-args";
 import { type ExecFn, expandGlob, hasGlobChars } from "../glob";
+import { type CommandInDirCallback, walkCommandsWithDir } from "./cd-tracking";
 
 async function expandCandidate(
   candidate: string,
@@ -30,68 +29,6 @@ async function expandCandidate(
   if (!hasGlobChars(candidate)) return [candidate];
   const matches = await expandGlob(candidate, { cwd, exec });
   return matches.length > 0 ? matches : [candidate];
-}
-
-const CD_FLAGS = new Set(["-L", "-P", "-e", "-@"]);
-
-function cdOperands(args: Word[]): Word[] | undefined {
-  const first = args.findIndex((word) => !CD_FLAGS.has(wordToString(word)));
-  if (first === -1) return [];
-  const text = wordToString(args[first]);
-  if (text === "--") return args.slice(first + 1);
-  if (/^-./.test(text)) return undefined;
-  return args.slice(first);
-}
-
-function cdTarget(
-  word: Word,
-  dir: string,
-  pathExists: (path: string) => boolean,
-): string | undefined {
-  const text = wordToString(word);
-  if (text === "-" || wordHasExpansion(word) || hasGlobChars(text)) {
-    return undefined;
-  }
-  const target = resolve(dir, expandHomePath(text));
-  return pathExists(target) ? target : undefined;
-}
-
-function nextCdDir(
-  args: Word[],
-  dir: string,
-  sessionCwd: string,
-  pathExists: (path: string) => boolean,
-): string | undefined {
-  const operands = cdOperands(args);
-  if (operands === undefined) return sessionCwd;
-  if (operands.length === 0) return expandHomePath("~");
-  if (operands.length > 1) return undefined;
-  return cdTarget(operands[0], dir, pathExists) ?? sessionCwd;
-}
-
-function flattenAndChains(stmts: Statement[]): Statement[] {
-  const out: Statement[] = [];
-  const visit = (stmt: Statement): void => {
-    if (stmt.command.type === "Logical" && stmt.command.op === "and") {
-      visit(stmt.command.left);
-      visit(stmt.command.right);
-      return;
-    }
-    out.push(stmt);
-  };
-  for (const stmt of stmts) visit(stmt);
-  return out;
-}
-
-function cdWords(stmt: Statement): Word[] | undefined {
-  if (stmt.background || stmt.negated) return undefined;
-  const cmd = stmt.command;
-  if (cmd.type !== "SimpleCommand") return undefined;
-  const words = cmd.words ?? [];
-  const first = words[0];
-  return first !== undefined && wordToString(first) === "cd"
-    ? words.slice(1)
-    : undefined;
 }
 
 /** Maximum nesting depth for recursive shell -c parsing. */
@@ -175,9 +112,10 @@ export async function extractBashPathCandidates(
   try {
     const { ast } = parse(command);
     const pending: Promise<void>[] = [];
-    let dir = cwd;
-
-    const onCommand: CommandCallback = (cmd, redirects) => {
+    const onCommand: CommandInDirCallback = (cmd, redirects, commandDir) => {
+      // Path access has no "unknown directory" verdict, so an untracked cd
+      // falls back to the session cwd.
+      const dir = commandDir ?? cwd;
       // Expansion is decided per source word from its AST parts, not from
       // the flattened token: `wordToString` flattens quoting away, so the
       // `$p` in a single-quoted sed range (`'/pat/,$p'`) is literal text
@@ -256,34 +194,7 @@ export async function extractBashPathCandidates(
       return false;
     };
 
-    const walkSequence = (stmts: Statement[]): void => {
-      for (const stmt of flattenAndChains(stmts)) {
-        const cmd = stmt.command;
-        if (cmd.type === "Subshell" || cmd.type === "Block") {
-          walkCommands(
-            { ...ast, body: [{ ...stmt, command: { ...cmd, body: [] } }] },
-            onCommand,
-            { includeSubstitutions: true },
-          );
-          const outer = dir;
-          walkSequence(cmd.body);
-          if (cmd.type === "Subshell" || stmt.background) dir = outer;
-          continue;
-        }
-
-        walkCommands({ ...ast, body: [stmt] }, onCommand, {
-          includeSubstitutions: true,
-        });
-
-        const cd = cdWords(stmt);
-        if (cd) {
-          const next = nextCdDir(cd, dir, cwd, pathExists);
-          if (next !== undefined) dir = next;
-        }
-      }
-    };
-
-    walkSequence(ast.body);
+    walkCommandsWithDir(ast, cwd, onCommand, pathExists);
 
     await Promise.all(pending);
     return results;
