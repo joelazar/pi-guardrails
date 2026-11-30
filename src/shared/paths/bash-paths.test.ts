@@ -48,6 +48,8 @@ describe("extractBashPathCandidates", () => {
         ["/work/project/packages/dashboard", "/work/project/packages/api"],
       ],
       ["cd frontend && cat ../app.js", ["/work/project/app.js"]],
+      ["cd frontend || exit; cat ../app.js", ["/work/project/app.js"]],
+      ["cd frontend || exit 1\ncat ../app.js", ["/work/project/app.js"]],
     ])("resolves relative paths after cd: %j", async (command, expected) => {
       await expect(extractBashPathCandidates(command, CWD)).resolves.toEqual(
         expected,

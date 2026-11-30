@@ -1,14 +1,18 @@
+import { isAbsolute, resolve } from "node:path";
 import { parse } from "@aliou/sh";
-import { maybePathLike } from "../../src/core/paths";
+import { expandHomePath, maybePathLike } from "../../src/core/paths";
 import {
   isFdDuplicationRedirect,
   isHeredocRedirect,
   takesNoFileOperands,
-  walkCommands,
   wordHasExpansion,
   wordToString,
 } from "../../src/core/shell";
 import { type ExecFn, expandGlob, hasGlobChars } from "../../src/shared/glob";
+import {
+  type CommandDir,
+  walkCommandsWithDir,
+} from "../../src/shared/paths/cd-tracking";
 import type { CompiledPolicy } from "./rules";
 import { candidateTargetForms, normalizeTarget } from "./rules";
 
@@ -16,20 +20,34 @@ import { candidateTargetForms, normalizeTarget } from "./rules";
 export interface ExtractedTarget {
   path: string;
   /**
-   * Whether the path still contains an unexpanded shell expansion (e.g.
-   * `$VAR`, `$(...)`). When true the real path is unknown, so the file can be
-   * neither normalized away nor proven non-existent.
+   * Whether the real path is unknown: it contains an unexpanded shell
+   * expansion (e.g. `$VAR`, `$(...)`), or it is relative to a directory an
+   * earlier `cd` moved to untrackably. The file can be neither normalized
+   * away nor proven non-existent.
    */
   unresolved: boolean;
 }
 
+// Policies follow `cd` lexically: a protected directory need not exist on
+// this machine for the guardrail to apply to it.
+const assumeExists = () => true;
+
 async function expandCandidate(
   candidate: string,
+  dir: string,
   exec?: ExecFn,
 ): Promise<string[]> {
   if (!hasGlobChars(candidate)) return [candidate];
-  const matches = await expandGlob(candidate, { exec });
+  const matches = await expandGlob(candidate, { cwd: dir, exec });
   return matches.length > 0 ? matches : [candidate];
+}
+
+function isAnchored(candidate: string): boolean {
+  return (
+    candidate === "~" ||
+    candidate.startsWith("~/") ||
+    isAbsolute(expandHomePath(candidate))
+  );
 }
 
 export async function extractTargets(
@@ -50,32 +68,53 @@ export async function extractTargets(
   if (event.toolName !== "bash") return [];
   const command = String(event.input.command ?? "");
   const targets = new Map<string, boolean>();
-  const maybeAdd = async (candidate: string, unresolved: boolean) => {
+  const record = (path: string, unresolved: boolean) => {
+    const forms = unresolved
+      ? [normalizeTarget(path, cwd)]
+      : candidateTargetForms(path, cwd);
+    if (
+      policies.some((policy) =>
+        policy.patterns.some((pattern) =>
+          forms.some((form) => pattern.test(form)),
+        ),
+      )
+    ) {
+      // If the same path surfaces both resolved and unresolved, treat it as
+      // unresolved — the safe direction for a guardrail.
+      targets.set(path, targets.get(path) || unresolved);
+    }
+  };
+  const maybeAdd = async (
+    candidate: string,
+    dir: CommandDir,
+    expands: boolean,
+  ) => {
     if (!candidate || candidate.startsWith("-")) return;
-    for (const file of await expandCandidate(candidate, exec)) {
-      const forms = unresolved
-        ? [normalizeTarget(file, cwd)]
-        : candidateTargetForms(file, cwd);
-      if (
-        policies.some((policy) =>
-          policy.patterns.some((pattern) =>
-            forms.some((form) => pattern.test(form)),
-          ),
-        )
-      ) {
-        // If the same path surfaces both resolved and unresolved, treat it as
-        // unresolved — the safe direction for a guardrail.
-        targets.set(file, targets.get(file) || unresolved);
-      }
+    // A relative token whose base directory or own value is unknown cannot
+    // be resolved; keep it as written and let policies match it unresolved.
+    if (
+      !isAnchored(candidate) &&
+      (dir === undefined || (expands && dir !== cwd))
+    ) {
+      record(candidate, true);
+      return;
+    }
+    const base = dir ?? cwd;
+    for (const file of await expandCandidate(candidate, base, exec)) {
+      // Keep the token as written when it is already relative to the session
+      // cwd, so block messages show what the agent typed.
+      const path =
+        base === cwd || isAnchored(file) ? file : resolve(base, file);
+      record(path, expands);
     }
   };
 
-  try {
-    const { ast } = parse(command);
-    const pending: Promise<void>[] = [];
-    walkCommands(
+  const collect = (source: string, pending: Promise<void>[]) => {
+    const { ast } = parse(source);
+    walkCommandsWithDir(
       ast,
-      (cmd, redirects) => {
+      cwd,
+      (cmd, redirects, dir) => {
         const words = cmd?.words ?? [];
         // Commands with no file operands (`echo`, `printf`, `tr` — a set closed
         // by their POSIX grammars) take their argv as pure text: a protected
@@ -84,7 +123,9 @@ export async function extractTargets(
         const commandName = words[0] ? wordToString(words[0]) : "";
         if (!takesNoFileOperands(commandName)) {
           for (const word of words.slice(1)) {
-            pending.push(maybeAdd(wordToString(word), wordHasExpansion(word)));
+            pending.push(
+              maybeAdd(wordToString(word), dir, wordHasExpansion(word)),
+            );
           }
         }
         for (const redir of redirects ?? []) {
@@ -95,20 +136,26 @@ export async function extractTargets(
           pending.push(
             maybeAdd(
               wordToString(redir.target),
+              dir,
               wordHasExpansion(redir.target),
             ),
           );
         }
         return false;
       },
-      { includeSubstitutions: true },
+      assumeExists,
     );
+  };
+
+  try {
+    const pending: Promise<void>[] = [];
+    collect(command, pending);
     await Promise.all(pending);
   } catch {
     const tokenRegex = /"([^"]+)"|'([^']+)'|`([^`]+)`|([^\s"'`<>|;&]+)/g;
     for (const match of command.matchAll(tokenRegex)) {
       const token = match[1] ?? match[2] ?? match[3] ?? match[4] ?? "";
-      if (maybePathLike(token)) await maybeAdd(token, false);
+      if (maybePathLike(token)) await maybeAdd(token, cwd, false);
     }
   }
 
