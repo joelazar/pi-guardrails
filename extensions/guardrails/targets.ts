@@ -2,9 +2,9 @@ import { isAbsolute, resolve } from "node:path";
 import { parse } from "@aliou/sh";
 import { expandHomePath, maybePathLike } from "../../src/core/paths";
 import {
+  classifyCommandArgs,
   isFdDuplicationRedirect,
   isHeredocRedirect,
-  takesNoFileOperands,
   wordHasExpansion,
   wordToString,
 } from "../../src/core/shell";
@@ -27,6 +27,9 @@ export interface ExtractedTarget {
    */
   unresolved: boolean;
 }
+
+/** Maximum nesting depth for recursive shell `-c` parsing. */
+const MAX_SHELL_DEPTH = 3;
 
 // Policies follow `cd` lexically: a protected directory need not exist on
 // this machine for the guardrail to apply to it.
@@ -109,23 +112,44 @@ export async function extractTargets(
     }
   };
 
-  const collect = (source: string, pending: Promise<void>[]) => {
+  const collect = (
+    source: string,
+    startDir: CommandDir,
+    depth: number,
+    pending: Promise<void>[],
+  ) => {
     const { ast } = parse(source);
     walkCommandsWithDir(
       ast,
-      cwd,
+      startDir,
       (cmd, redirects, dir) => {
         const words = cmd?.words ?? [];
-        // Commands with no file operands (`echo`, `printf`, `tr` — a set closed
-        // by their POSIX grammars) take their argv as pure text: a protected
-        // file name passed as data, e.g. `printf '%s\n' '.env'`, is not file
-        // access. Redirects on the same command still surface below.
         const commandName = words[0] ? wordToString(words[0]) : "";
-        if (!takesNoFileOperands(commandName)) {
-          for (const word of words.slice(1)) {
-            pending.push(
-              maybeAdd(wordToString(word), dir, wordHasExpansion(word)),
-            );
+        if (commandName) {
+          const argWords = words.slice(1);
+          const args = argWords.map(wordToString);
+          const expanded = new Set(
+            argWords.filter(wordHasExpansion).map(wordToString),
+          );
+          // `find` expressions can run commands (`-exec cat .env`), so every
+          // token stays a candidate instead of only the search roots.
+          const classified = /(^|\/)g?find$/.test(commandName)
+            ? args.map((token) => ({ token, recurseShell: false }))
+            : classifyCommandArgs(commandName, args);
+          for (const arg of classified) {
+            if (arg.recurseShell) {
+              if (depth >= MAX_SHELL_DEPTH) {
+                pending.push(maybeAdd(arg.token, dir, true));
+                continue;
+              }
+              try {
+                collect(arg.token, dir, depth + 1, pending);
+              } catch {
+                pending.push(maybeAdd(arg.token, dir, true));
+              }
+              continue;
+            }
+            pending.push(maybeAdd(arg.token, dir, expanded.has(arg.token)));
           }
         }
         for (const redir of redirects ?? []) {
@@ -149,7 +173,7 @@ export async function extractTargets(
 
   try {
     const pending: Promise<void>[] = [];
-    collect(command, pending);
+    collect(command, cwd, 0, pending);
     await Promise.all(pending);
   } catch {
     const tokenRegex = /"([^"]+)"|'([^']+)'|`([^`]+)`|([^\s"'`<>|;&]+)/g;
