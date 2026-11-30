@@ -379,6 +379,7 @@ describe("extractTargets", () => {
       "cd ~/.aws\ncat credentials",
       "cd ~/.aws || exit; cat credentials",
       "cd ~ && cat .aws/credentials",
+      "cd ~/.aws && bash -c 'cat credentials'",
       'cd ~/.aws && echo "$(cat credentials)"',
     ])("resolves against the cd target in %j", async (command) => {
       await expect(extract(command)).resolves.toEqual([
@@ -410,5 +411,43 @@ describe("extractTargets", () => {
         ]);
       },
     );
+  });
+
+  describe("search patterns and program text", () => {
+    const cwd = "/repo";
+    const policies = compilePolicies([
+      {
+        id: "secrets",
+        patterns: [{ pattern: "**/.env*" }],
+        protection: "noAccess",
+        onlyIfExists: false,
+      },
+    ]);
+    const extract = (command: string) =>
+      extractTargets({ toolName: "bash", input: { command } }, cwd, policies);
+
+    it.each([
+      "rg 'godotenv|\\.env|Getenv' src",
+      "grep -rn '^\\.env' .",
+      "grep -e .env -r src",
+      "git grep .env",
+      "git log -L '/.env/,+3:main.go'",
+      "ssh host cat .env",
+    ])("does not treat %j as access to .env", async (command) => {
+      await expect(extract(command)).resolves.toEqual([]);
+    });
+
+    it.each([
+      ["grep TOKEN .env", ".env"],
+      ["rg -f .env.patterns src", ".env.patterns"],
+      ["bash -c 'cat .env'", ".env"],
+      [`python3 -c 'print(open("/srv/app/.env").read())'`, "/srv/app/.env"],
+      ["find . -name x -exec cat .env \\;", ".env"],
+      ["xargs cat .env", ".env"],
+    ])("still extracts the file operand of %j", async (command, path) => {
+      await expect(extract(command)).resolves.toEqual([
+        { path, unresolved: false },
+      ]);
+    });
   });
 });

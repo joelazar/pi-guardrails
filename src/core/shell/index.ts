@@ -10,5 +10,4 @@ export {
 export {
   type ClassifiedArg,
   classifyCommandArgs,
-  takesNoFileOperands,
 } from "./command-args";
