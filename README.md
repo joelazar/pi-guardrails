@@ -30,7 +30,7 @@ After installing, run the onboarding command to choose a starting setup: `/guard
 
 ### guardrails
 
-Protects files like `.env`, private keys, local credentials, database dumps, or any project-specific path you do not want Pi to read or modify without clear intent. Rules respect the current working directory by default and are configurable in the settings UI.
+Protects files like `.env`, private keys, local credentials, database dumps, or any project-specific path you do not want Pi to read or modify without clear intent. Rules respect the current working directory by default and are configurable in the settings UI. In bash commands, relative paths resolve against earlier `cd` targets, and search patterns (`grep`, `rg`, `git grep`) are not treated as file access.
 
 [![Guardrails policies and settings walkthrough](https://assets.aliou.me/github/aliou/pi-guardrails/v0.22.0/policies.gif)](https://assets.aliou.me/github/aliou/pi-guardrails/v0.22.0/policies.mp4)
 
@@ -46,7 +46,7 @@ Checks tool calls that target paths outside the current working directory. It ca
 
 ### permission-gate
 
-Detects dangerous bash commands before they run — recursive deletes, privileged commands, disk formatting, broad permission changes, and any custom patterns you configure. You can allow once, allow for the session, deny, or decline and stop, which also aborts the current turn. Auto-deny patterns can set `terminate: true` to end the agent's turn after blocking, so it does not retry the blocked command.
+Detects dangerous bash commands before they run — recursive deletes, privileged commands, disk formatting, broad permission changes, and any custom patterns you configure. You can allow once, allow for the session, deny, or decline and stop, which also aborts the current turn. Allowed patterns only skip the prompt; auto-deny patterns are checked first and always win. Auto-deny patterns can set `terminate: true` to end the agent's turn after blocking, so it does not retry the blocked command.
 
 Command, policy, and path checks also look inside command and process substitutions, so a risky call wrapped in `$(...)` is still caught.
 

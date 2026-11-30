@@ -56,8 +56,9 @@ export default async function permissionGate(pi: ExtensionAPI) {
     const command = event.input.command;
     const toolName = event.toolName;
     const action = { kind: "command" as const, command, origin: toolName };
-    if (isCommandAllowed(command)) return;
 
+    // Auto-deny runs before allowed patterns: an allow pattern only skips the
+    // confirmation prompt, it never overrides a hard deny.
     const autoDenyMatch = matchCommandPattern(
       command,
       config.permissionGate.autoDenyPatterns,
@@ -80,6 +81,8 @@ export default async function permissionGate(pi: ExtensionAPI) {
         ...(autoDenyMatch.terminate ? { terminate: true } : {}),
       };
     }
+
+    if (isCommandAllowed(command)) return;
 
     const safety = await checkAction(action, [
       createPermissionGateRule({

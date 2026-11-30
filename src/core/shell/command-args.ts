@@ -105,11 +105,6 @@ export function classifyCommandArgs(
  */
 const NO_FILE_OPERAND_COMMANDS = new Set(["echo", "printf", "tr"]);
 
-/** Whether a command's argv can never contain a file operand. */
-export function takesNoFileOperands(command: string): boolean {
-  return NO_FILE_OPERAND_COMMANDS.has(normalizeCommandName(command));
-}
-
 const SEARCH_COMMANDS = new Set(["grep", "egrep", "fgrep", "rg"]);
 
 const SEARCH_PATTERN_OPTIONS = new Set(["--regexp", "--file"]);
