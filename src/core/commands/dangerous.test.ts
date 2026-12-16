@@ -380,7 +380,7 @@ describe("checkDangerousCommand", () => {
 
   it("matches built-in dangerous commands structurally", () => {
     const result = checkDangerousCommand({
-      command: "rm -rf /tmp/example",
+      command: "rm -rf /srv/example",
       patterns: compileCommandPatterns([
         { pattern: "rm -rf", description: "recursive force delete" },
       ]),
@@ -398,7 +398,7 @@ describe("checkDangerousCommand", () => {
 
   it("skips built-in substring matches after a successful parse", () => {
     const result = checkDangerousCommand({
-      command: "echo 'rm -rf /tmp/example'",
+      command: "echo 'rm -rf /srv/example'",
       patterns: compileCommandPatterns([
         { pattern: "rm -rf", description: "recursive force delete" },
       ]),
@@ -462,7 +462,7 @@ describe("checkDangerousCommand", () => {
 
   it("falls back to raw patterns when parsing fails", () => {
     const result = checkDangerousCommand({
-      command: "if then rm -rf /tmp/example",
+      command: "if then rm -rf /srv/example",
       patterns: [],
       useBuiltinMatchers: true,
       fallbackPatterns: [
@@ -481,7 +481,7 @@ describe("checkDangerousCommand", () => {
     // heredoc command's words, so `rm -rf …` never surfaced as its own
     // SimpleCommand and the structural matcher missed it.
     const result = checkDangerousCommand({
-      command: "cat <<EOF\nbody\nEOF\nrm -rf /tmp/example\n",
+      command: "cat <<EOF\nbody\nEOF\nrm -rf /srv/example\n",
       patterns: [],
       useBuiltinMatchers: true,
       fallbackPatterns: [],
@@ -494,8 +494,8 @@ describe("checkDangerousCommand", () => {
   });
 
   it.each([
-    ["multiple heredocs", "cat <<A <<B\nfoo\nA\nbar\nB\nrm -rf /tmp/x\n"],
-    ["heredoc before a pipe", "cat <<EOF | wc -l\nbody\nEOF\nrm -rf /tmp/x\n"],
+    ["multiple heredocs", "cat <<A <<B\nfoo\nA\nbar\nB\nrm -rf /srv/x\n"],
+    ["heredoc before a pipe", "cat <<EOF | wc -l\nbody\nEOF\nrm -rf /srv/x\n"],
   ])("matches dangerous commands after %s", (_label, command) => {
     const result = checkDangerousCommand({
       command,
@@ -573,7 +573,7 @@ describe("checkDangerousCommand", () => {
       // Strict parsing throws on the unterminated `if`; recovery preserves
       // the rm statement, and structural matching must still run on it.
       const result = checkDangerousCommand({
-        command: "rm -r -f /tmp/x\nif",
+        command: "rm -r -f /srv/x\nif",
         patterns: [],
         useBuiltinMatchers: true,
         fallbackPatterns: [],
@@ -625,7 +625,7 @@ describe("checkDangerousCommand", () => {
       // A clean parse means the structural matchers saw everything; the
       // fallback scan stays reserved for non-clean parses.
       const result = checkDangerousCommand({
-        command: "rm -rf /tmp/example",
+        command: "rm -rf /srv/example",
         patterns: [],
         useBuiltinMatchers: true,
         fallbackPatterns: [

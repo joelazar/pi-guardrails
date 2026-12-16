@@ -2,6 +2,11 @@ import { type Program, parse } from "@aliou/sh";
 import { effectiveCommandWords } from "../paths/plausibility";
 import { walkCommands, wordToString } from "../shell/ast";
 import { classifyCommandArgs } from "../shell/command-args";
+import {
+  isScratchOnlyRemove,
+  mktempVariables,
+  stripDataHeredocs,
+} from "./benign";
 
 /**
  * Dangerous command matchers for the permission gate.
@@ -450,6 +455,7 @@ function checkDangerousCommandAtDepth(
 
   if (useBuiltinMatchers) {
     if (ast && ast.body.length > 0) {
+      const scratchVars = mktempVariables(command);
       let match: DangerousCommandMatch | undefined;
       walkCommands(
         ast,
@@ -459,6 +465,7 @@ function checkDangerousCommandAtDepth(
           if (!cmd) return false;
           const rawWords = (cmd.words ?? []).map(wordToString);
           const words = effectiveCommandWords(rawWords);
+          if (isScratchOnlyRemove(rawWords, scratchVars)) return false;
           let result: DangerousCommandMatch | undefined;
           for (let end = 1; end <= rawWords.length && !result; end++) {
             result = matchBuiltinDangerous(
@@ -503,6 +510,12 @@ function checkDangerousCommandAtDepth(
     }
   }
 
+  // Regex patterns see the command without heredoc bodies written to files:
+  // those are data, and the structural matchers above already walk any
+  // substitutions inside them.
+  const patternInput =
+    ast && parsedCleanly ? stripDataHeredocs(command, ast) : command;
+
   for (const compiled of patterns) {
     const source = compiled.source;
     if (
@@ -514,7 +527,7 @@ function checkDangerousCommandAtDepth(
       continue;
     }
 
-    if (compiled.test(command)) {
+    if (compiled.test(patternInput)) {
       return {
         description: source.description ?? source.pattern,
         pattern: source.pattern,
